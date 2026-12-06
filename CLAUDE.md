@@ -172,6 +172,28 @@ GitHub Actions then verifies the tag matches the pyproject version,
 builds the sdist + wheel, runs `twine check --strict`, and uploads
 via `pypa/gh-action-pypi-publish@release/v1`.
 
+### Automatic security releases
+
+Dependabot security updates (uv) are merged automatically when CI is
+green (`.github/workflows/dependabot-auto.yml`). If the runtime
+dependency set (`uv export --no-dev`) then differs from the last stable
+tag, `.github/workflows/security-release.yml` cuts a patch release
+without a human: it bumps the version in the three files (and raises the
+lower bound of the direct dependencies that were updated), adds a
+CHANGELOG entry, tests the bumped tree, pushes `main` and the tag
+atomically, and starts `release.yml` on the tag with
+`gh workflow run release.yml --ref vX.Y.Z` (a tag pushed with
+`GITHUB_TOKEN` does not trigger the tag-push event). The decision logic
+lives in `scripts/security_release.py`; the workflow can be run by hand
+with `workflow_dispatch` (dry-run by default).
+
+This path skips step 0a (the dogfood test plan). It refuses to run, and
+fails the workflow, when `main` has non-bot commits after the last tag;
+cut that release by hand with the steps above. If a publish fails, the
+next trigger (or a manual `workflow_dispatch`) re-dispatches
+`release.yml` on the same tag, because the tag is missing from PyPI or
+GitHub Releases.
+
 ## 9. LP Copy Conventions
 
 The landing page copy lives in `docs/i18n/ja.json` and

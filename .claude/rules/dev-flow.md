@@ -152,6 +152,17 @@ Pattern 2/3 で code-review を通す時 (Pattern 1 も場合により)、 main 
 - 自作 Stop hook を作らない (`/goal` 自体が Stop hook ラッパーのため衝突)
 - evaluator (Haiku) の context 上限に注意 — 大量ファイル touch + メイン直接編集が多い作業は N を抑える、 サブエージェント fan-out 多用パターンは N を伸ばせる (公式仕様: <https://code.claude.com/docs/en/goal>)
 
+## 例外: Dependabot の自動マージと自動リリース
+
+Dependabot の PR は、Pattern 1〜4 のどれにも当てはめず、次のとおり自動で扱う (2026-12-07 決定)。人は介在しない。
+
+- uv のセキュリティ更新: CI (`ci.yml`) が緑なら、`.github/workflows/dependabot-auto.yml` が自動でマージする。更新の種類 (メジャーを含む) と依存の数は問わない。uv の版更新は `dependabot.yml` で止めてあるため、uv の Dependabot の PR は常にセキュリティ更新である
+- github-actions の PR: パッチ・マイナーで、依存が 1 つの時だけ、同様に自動でマージする (リリースはしない)。メジャーは `dependabot.yml` で ignore しており、人が見る
+- 利用者の手元で動く依存 (dev グループを除いた依存) が前回のリリースのタグから変わっていれば、`.github/workflows/security-release.yml` がパッチの版を上げ、テストし、タグを打ち、`release.yml` で PyPI と MCPB まで出す。手順と判定は `scripts/security_release.py`
+- 前回のタグ以降に、bot 以外のコミットが main にある時は、自動でリリースせずワークフローを失敗にする。その時は CLAUDE.md §8 の手順で人がリリースする
+
+この経路では issue・PR の起票、`/code-review`、dogfood の計画 (CLAUDE.md §8 の手順 0a) は行わない。
+
 ## 共通ルール (全 pattern)
 
 ### 発見は即 GitHub Issue 化する
