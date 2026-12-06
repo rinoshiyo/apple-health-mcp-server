@@ -1,0 +1,94 @@
+# Merge Dependabot PRs automatically when CI is green.
+#
+#   uv                 Security updates only (version updates are disabled in
+#                      dependabot.yml). Merged regardless of the update type
+#                      or the number of dependencies.
+#   github-actions     Patch and minor bumps of a single action only.
+#
+# Anything else stays open for a human. After a merge, security-release.yml
+# decides whether a patch release is needed.
+#
+# The merge uses GITHUB_TOKEN, so the `push` event on main does not start any
+# other workflow; security-release.yml is started by `workflow_run` instead.
+name: dependabot-auto
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  judge:
+    # Both the PR author and the actor must be Dependabot, so that a commit a
+    # human pushed onto a Dependabot PR is not merged automatically. Fork PRs
+    # are rejected explicitly because this repository is public.
+    if: >-
+      github.event.pull_request.user.login == 'dependabot[bot]'
+      && github.actor == 'dependabot[bot]'
+      && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      auto: ${{ steps.decide.outputs.auto }}
+    steps:
+      - id: meta
+        uses: dependabot/fetch-metadata@25dd0e34f4fe68f24cc83900b1fe3fe149efef98 # v3.1.0
+
+      - id: decide
+        env:
+          ECOSYSTEM: ${{ steps.meta.outputs.package-ecosystem }}
+          NAMES: ${{ steps.meta.outputs.dependency-names }}
+          UPDATE_TYPE: ${{ steps.meta.outputs.update-type }}
+        run: |
+          set -euo pipefail
+          auto=false
+          case "$ECOSYSTEM" in
+            uv)
+              auto=true ;;
+            github_actions|github-actions)
+              # More than one dependency in a PR: leave it to a human.
+              case "$NAMES" in
+                *,*) ;;
+                *)
+                  case "$UPDATE_TYPE" in
+                    version-update:semver-patch|version-update:semver-minor) auto=true ;;
+                  esac ;;
+              esac ;;
+          esac
+          echo "ecosystem: $ECOSYSTEM / dependencies: $NAMES / update type: $UPDATE_TYPE / auto-merge: $auto"
+          echo "auto=$auto" >> "$GITHUB_OUTPUT"
+
+  # Run the full CI only for PRs that will be merged. This job's name is not
+  # `test` or `metadata-checks` so that it cannot be confused with the called
+  # workflow's jobs. ci.yml's concurrency group is
+  # `${{ github.workflow }}-${{ github.ref }}`; inside a called workflow
+  # `github.workflow` is this workflow's name, so the group
+  # (`dependabot-auto-refs/pull/<n>/merge`) differs from the one used by the
+  # PR's own CI run (`CI-refs/pull/<n>/merge`). This workflow sets no
+  # concurrency group of its own, so there is nothing to collide with.
+  gate:
+    needs: judge
+    if: needs.judge.outputs.auto == 'true'
+    uses: ./.github/workflows/ci.yml
+
+  merge:
+    needs: [judge, gate]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      # --match-head-commit merges only the commit that `gate` tested: if
+      # Dependabot rebases or anyone pushes in between, the merge fails.
+      - name: Merge
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PR_URL: ${{ github.event.pull_request.html_url }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: gh pr merge --merge --match-head-commit "$HEAD_SHA" "$PR_URL"
