@@ -188,11 +188,15 @@ lives in `scripts/security_release.py`; the workflow can be run by hand
 with `workflow_dispatch` (dry-run by default).
 
 This path skips step 0a (the dogfood test plan). It refuses to run, and
-fails the workflow, when `main` has non-bot commits after the last tag;
-cut that release by hand with the steps above. If a publish fails, the
-next trigger (or a manual `workflow_dispatch`) re-dispatches
-`release.yml` on the same tag, because the tag is missing from PyPI or
-GitHub Releases.
+fails the workflow, when `main` has non-bot commits after the last tag
+that touch `src/`, `pyproject.toml`, `uv.lock` or `manifest.json` (docs,
+CI and test-only commits do not count); cut that release by hand with
+the steps above. If a publish fails, the next trigger (or a manual
+`workflow_dispatch`) re-dispatches `release.yml` on the same tag,
+because the tag is missing from PyPI or GitHub Releases. This re-run
+path (`workflow_dispatch` with the tag as the ref) only works for tags
+created after `workflow_dispatch` was added to `release.yml`; the
+`release.yml` at v0.6.2 and earlier tags has no such trigger.
 
 ## 9. LP Copy Conventions
 
