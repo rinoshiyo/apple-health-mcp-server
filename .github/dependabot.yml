@@ -1,0 +1,27 @@
+# Dependabot configuration.
+#
+# uv: version updates are disabled (open-pull-requests-limit: 0), so the only
+# Dependabot PRs for uv are security updates, which are subject to a separate
+# fixed limit and are not affected by this setting. The `schedule` key is
+# required by the schema even though it has no effect here.
+# .github/workflows/dependabot-auto.yml merges them when CI is green, and
+# .github/workflows/security-release.yml cuts a patch release when the
+# runtime dependency set changed.
+#
+# github-actions: weekly version updates, major bumps are ignored and left to
+# a human. dependabot-auto.yml merges patch / minor bumps automatically.
+version: 2
+updates:
+  - package-ecosystem: uv
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 0
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]

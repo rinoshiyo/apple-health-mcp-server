@@ -1,0 +1,155 @@
+# Cut a patch release after a Dependabot security update has been merged.
+#
+# Started by `workflow_run` when dependabot-auto.yml completes (a tag or push
+# made with GITHUB_TOKEN would not start anything), or by hand with
+# `workflow_dispatch` (dry-run by default).
+#
+# The decision is made by scripts/security_release.py and is idempotent:
+#   - runtime dependencies (`uv export --no-dev`) are identical to the last
+#     stable tag            -> nothing happens, the run succeeds
+#   - they differ           -> bump the patch version, test the bumped tree,
+#                              push main and the tag atomically, then start
+#                              release.yml on the tag and wait for it
+#   - the last tag is missing from PyPI or GitHub Releases (an earlier
+#     publish failed)       -> start release.yml again on the same tag
+#                              (release.yml publishes with skip-existing)
+# Several merges on the same day therefore end up in a single release.
+#
+# The tree is tested in this job, not through ci.yml: a called workflow checks
+# out the caller's commit, which would not contain the uncommitted bump. Only
+# ubuntu / Python 3.12 is used here; the code itself was already tested by the
+# full matrix in the gate of dependabot-auto.yml and the bump touches no code.
+name: security-release
+
+on:
+  workflow_run:
+    workflows: [dependabot-auto]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      dry-run:
+        description: Compute and test only; do not push, tag, or start the release
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: security-release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    if: >-
+      github.event_name == 'workflow_dispatch'
+      || (github.event.workflow_run.conclusion == 'success'
+          && github.event.workflow_run.event == 'pull_request'
+          && github.event.workflow_run.actor.login == 'dependabot[bot]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      # contents: push main and the tag. actions: start release.yml and watch it.
+      contents: write
+      actions: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry-run && 'true' || 'false' }}
+    steps:
+      - name: Checkout main
+        # Always main (never the head of the workflow_run), with all tags.
+        uses: actions/checkout@v7
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v8.2.0
+        with:
+          version: "latest"
+          enable-cache: true
+
+      - name: Decide and prepare the release
+        id: plan
+        run: python3 scripts/security_release.py
+
+      - name: Install dependencies
+        if: steps.plan.outputs.action == 'release'
+        run: uv sync --frozen --all-groups
+
+      # The checks below mirror the `test` job of ci.yml (kept in sync by hand).
+      - name: Check metadata
+        if: steps.plan.outputs.action == 'release'
+        run: |
+          python3 scripts/check_version_parity.py
+          python3 scripts/check_lp_no_version_literal.py
+
+      - name: Lint, type check, and test the bumped tree
+        if: steps.plan.outputs.action == 'release'
+        run: |
+          uv run ruff check
+          uv run ruff format --check
+          uv run mypy
+          uv run pytest --cov-branch --cov-fail-under=100
+
+      - name: Show the prepared change
+        if: steps.plan.outputs.action == 'release'
+        run: git diff --stat && git diff -- pyproject.toml manifest.json CHANGELOG.md
+
+      - name: Commit, tag, and push
+        if: steps.plan.outputs.action == 'release' && env.DRY_RUN != 'true'
+        env:
+          TAG: ${{ steps.plan.outputs.tag }}
+        run: |
+          set -euo pipefail
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add pyproject.toml manifest.json uv.lock CHANGELOG.md
+          git commit -m "chore: bump to ${TAG#v}"
+          git tag -a "$TAG" -m "Release $TAG"
+          # Atomic and fast-forward only: if main moved after the checkout the
+          # push is rejected as a whole, nothing is published, and the next
+          # trigger starts over from the new main.
+          git push --atomic origin HEAD:main "refs/tags/$TAG"
+
+      - name: Start release.yml on the tag and wait for it
+        if: >-
+          env.DRY_RUN != 'true'
+          && (steps.plan.outputs.action == 'release' || steps.plan.outputs.action == 'republish')
+        env:
+          TAG: ${{ steps.plan.outputs.tag }}
+        run: |
+          set -euo pipefail
+          list_runs() {
+            gh run list --workflow release.yml --event workflow_dispatch --limit 50 \
+              --json databaseId,headBranch --jq ".[] | select(.headBranch == \"$TAG\") | .databaseId"
+          }
+          # Compare the run IDs before and after dispatching, so the runner's
+          # clock does not matter.
+          before="$(list_runs)"
+          # The tag is the ref, so `github.ref_name` is the tag name in release.yml.
+          gh workflow run release.yml --ref "$TAG"
+          run_id=""
+          for _ in $(seq 1 24); do
+            run_id="$(comm -13 <(sort <<<"$before") <(list_runs | sort) | sort -n | tail -n 1)"
+            [ -n "$run_id" ] && break
+            sleep 5
+          done
+          if [ -z "$run_id" ]; then
+            echo "::error::release.yml run for $TAG did not appear"
+            exit 1
+          fi
+          echo "release.yml run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$run_id"
+          gh run watch "$run_id" --exit-status --interval 20
+
+      - name: Dry run summary
+        if: env.DRY_RUN == 'true'
+        run: |
+          echo "Dry run: action=${{ steps.plan.outputs.action }} tag=${{ steps.plan.outputs.tag }}"
+          echo "Nothing was pushed, tagged, or started."

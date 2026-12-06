@@ -18,6 +18,13 @@ on:
       # PyPI.
       - "v[0-9]+.[0-9]+.[0-9]+"
       - "v[0-9]+.[0-9]+.[0-9]+-*"
+  # Started by security-release.yml with the tag as the ref
+  # (`gh workflow run release.yml --ref vX.Y.Z`), because a tag pushed with
+  # GITHUB_TOKEN does not trigger the `push` event above. Running with the
+  # tag as the ref keeps `github.ref_name` equal to the tag name, so the
+  # version checks below work unchanged. Also used to re-run a release whose
+  # publish failed.
+  workflow_dispatch:
 
 permissions:
   contents: read
