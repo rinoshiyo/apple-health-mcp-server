@@ -126,14 +126,18 @@ jobs:
           TAG: ${{ steps.plan.outputs.tag }}
         run: |
           set -euo pipefail
-          started="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          list_runs() {
+            gh run list --workflow release.yml --event workflow_dispatch --limit 50 \
+              --json databaseId,headBranch --jq ".[] | select(.headBranch == \"$TAG\") | .databaseId"
+          }
+          # Compare the run IDs before and after dispatching, so the runner's
+          # clock does not matter.
+          before="$(list_runs)"
           # The tag is the ref, so `github.ref_name` is the tag name in release.yml.
           gh workflow run release.yml --ref "$TAG"
           run_id=""
           for _ in $(seq 1 24); do
-            run_id="$(gh run list --workflow release.yml --event workflow_dispatch --limit 20 \
-              --json databaseId,headBranch,createdAt \
-              --jq "[.[] | select(.headBranch == \"$TAG\" and .createdAt >= \"$started\")][0].databaseId // empty")"
+            run_id="$(comm -13 <(sort <<<"$before") <(list_runs | sort) | sort -n | tail -n 1)"
             [ -n "$run_id" ] && break
             sleep 5
           done

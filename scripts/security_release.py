@@ -43,6 +43,7 @@ from pathlib import Path
 
 PACKAGE = "apple-health-mcp-server"
 RELEASE_WORKFLOW = "release.yml"
+SHIPPED_PATHS = ("src/", "pyproject.toml", "uv.lock", "manifest.json")
 BOT_AUTHORS = {"dependabot[bot]", "github-actions[bot]"}
 _STABLE_TAG = re.compile(r"^v(\d+)\.(\d+)\.(\d+)$")
 _PIN = re.compile(r"^([A-Za-z0-9._-]+)==([^\s;]+)")
@@ -134,18 +135,25 @@ def has_github_release(tag: str) -> bool:
 
 
 def release_run_active(tag: str) -> bool:
-    out = ""
-    for status in ("queued", "in_progress"):
-        out += _run(
-            "gh", "run", "list", "--workflow", RELEASE_WORKFLOW, "--status", status,
-            "--json", "headBranch", "--jq", ".[].headBranch",
-        )  # fmt: skip
+    # Every status except "completed" counts as active (queued, in_progress,
+    # waiting, pending, requested).
+    out = _run(
+        "gh", "run", "list", "--workflow", RELEASE_WORKFLOW, "--limit", "50",
+        "--json", "headBranch,status",
+        "--jq", '.[] | select(.status != "completed") | .headBranch',
+    )  # fmt: skip
     return tag in out.split()
 
 
 def foreign_commits(tag: str) -> list[str]:
-    """Return ``<sha> <author> <subject>`` of non-merge commits since ``tag`` by non-bots."""
-    log = _run("git", "log", "--no-merges", "--format=%h\t%an\t%s", f"{tag}..HEAD")
+    """Return ``<sha> <author> <subject>`` of non-bot, non-merge commits since ``tag``.
+
+    Only commits that touch files reaching users (``SHIPPED_PATHS``) count;
+    docs, CI and test changes would not change what the release ships.
+    """
+    log = _run(
+        "git", "log", "--no-merges", "--format=%h\t%an\t%s", f"{tag}..HEAD", "--", *SHIPPED_PATHS
+    )
     found = []
     for line in log.splitlines():
         sha, author, subject = line.split("\t", 2)
@@ -176,15 +184,24 @@ def raise_floors(root: Path, old: dict[str, set[str]], new: dict[str, set[str]])
         locked = max(new[name], key=_vkey)
         if max(old[name], key=_vkey) == locked:
             continue
-        parts = [p.strip() for p in rest.split(",") if p.strip()]
+        head, sep, marker = rest.partition(";")  # keep the environment marker out of the way
+        tail = head[len(head.rstrip()) :] + sep + marker
+        parts = [p.strip() for p in head.split(",") if p.strip()]
         for i, part in enumerate(parts):
             lower = re.match(r">=\s*(\S+)$", part)
             if lower and _vkey(lower.group(1)) < _vkey(locked):
                 parts[i] = f">={locked}"
-                new_spec = f"{req.group(1)}{extras}{','.join(parts)}"
+                new_spec = f"{req.group(1)}{extras}{','.join(parts)}{tail}"
                 text = text.replace(f'"{spec}"', f'"{new_spec}"', 1)
                 changes.append(f"{req.group(1)}: {spec} -> {new_spec}")
                 break
+        else:
+            if any(p.startswith(">=") for p in parts):
+                continue  # the existing lower bound is already at or above the locked version
+            print(
+                f"::warning::{req.group(1)} changed to {locked} but its specifier {spec!r} "
+                "has no lower bound (>=) to raise."
+            )
     path.write_text(text, encoding="utf-8")
     return changes
 
@@ -211,12 +228,18 @@ def bump_files(root: Path, old_version: str, new_version: str) -> None:
 def update_changelog(root: Path, version: str, bullet: str) -> None:
     path = root / "CHANGELOG.md"
     text = path.read_text(encoding="utf-8")
-    marker = "## [Unreleased]\n"
-    if marker not in text:
+    start = text.find("## [Unreleased]\n")
+    if start == -1:
         raise SystemExit("CHANGELOG.md: '## [Unreleased]' heading not found")
+    # Insert before the next version heading, so the Unreleased content stays
+    # under Unreleased instead of being merged into the new version.
+    nxt = re.compile(r"^## \[", re.M).search(text, start + 1)
+    pos = nxt.start() if nxt else len(text)
     today = dt.datetime.now(dt.UTC).date().isoformat()
-    entry = f"\n## [{version}] - {today}\n\n### Security\n\n{bullet}\n"
-    path.write_text(text.replace(marker, marker + entry, 1), encoding="utf-8")
+    entry = f"## [{version}] - {today}\n\n### Security\n\n{bullet}\n\n"
+    if not nxt:
+        entry = "\n" + entry.rstrip("\n") + "\n"
+    path.write_text(text[:pos] + entry + text[pos:], encoding="utf-8")
 
 
 def changed_packages(old: dict[str, set[str]], new: dict[str, set[str]]) -> list[str]:
