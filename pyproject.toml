@@ -1,6 +1,6 @@
 [project]
 name = "apple-health-mcp-server"
-version = "0.6.2"
+version = "0.6.3"
 description = "Make Claude your personal health AI — locally."
 readme = "README.md"
 requires-python = ">=3.12"
@@ -36,7 +36,7 @@ dependencies = [
     # adds ~30 MB to the install footprint; the module is imported only
     # by the importer package so `serve` startup is unaffected. A unit
     # test guards the import boundary.
-    "pyarrow>=18.0",
+    "pyarrow>=26.0.1",
 ]
 
 [project.scripts]

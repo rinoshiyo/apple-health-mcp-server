@@ -9,6 +9,12 @@ v0.x.y disclaimer and the public-API scope.
 
 ## [Unreleased]
 
+## [0.6.3] - 2027-01-01
+
+### Security
+
+- Update runtime dependencies to patched releases: `pyarrow` 24.0.0 -> 26.0.1. Raise the lower bound of the direct dependencies: `pyarrow: pyarrow>=18.0 -> pyarrow>=26.0.1`.
+
 ## [0.6.2] - 2026-11-21
 
 ### Security
